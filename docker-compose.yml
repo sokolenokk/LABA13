@@ -1,0 +1,134 @@
+name: lab13
+
+services:
+  # ─────────────────── Infrastructure ───────────────────
+
+  nats:
+    image: nats:2.10-alpine
+    container_name: lab13-nats
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "4222:4222"   # client
+      - "8222:8222"   # monitoring
+    networks: [lab13-net]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: lab13-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks: [lab13-net]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62
+    container_name: lab13-jaeger
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "16686:16686"  # UI
+      - "4317:4317"    # OTLP gRPC
+      - "4318:4318"    # OTLP HTTP
+    networks: [lab13-net]
+
+  # ─────────────────── Application ───────────────────
+
+  orchestrator:
+    build: ./orchestrator
+    container_name: lab13-orchestrator
+    env_file: .env
+    ports:
+      - "8000:8000"
+    depends_on:
+      nats: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [lab13-net]
+    volumes:
+      - ./logs:/app/logs
+
+  room-search:
+    build: ./agents
+    image: lab13/agent:latest
+    environment:
+      - CONFIG_PATH=/app/configs/room_search.md
+      - NATS_URL=nats://nats:4222
+      - REDIS_URL=redis://redis:6379/0
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
+      - OTEL_SERVICE_NAME=room-search
+      - LOG_LEVEL=INFO
+    depends_on:
+      nats: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [lab13-net]
+
+  booking:
+    build: ./agents
+    image: lab13/agent:latest
+    environment:
+      - CONFIG_PATH=/app/configs/booking.md
+      - NATS_URL=nats://nats:4222
+      - REDIS_URL=redis://redis:6379/0
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
+      - OTEL_SERVICE_NAME=booking
+      - LOG_LEVEL=INFO
+    depends_on:
+      nats: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [lab13-net]
+
+  payment:
+    build: ./agents
+    image: lab13/agent:latest
+    environment:
+      - CONFIG_PATH=/app/configs/payment.md
+      - NATS_URL=nats://nats:4222
+      - REDIS_URL=redis://redis:6379/0
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
+      - OTEL_SERVICE_NAME=payment
+      - LOG_LEVEL=INFO
+    depends_on:
+      nats: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [lab13-net]
+
+  cancellation:
+    build: ./agents
+    image: lab13/agent:latest
+    environment:
+      - CONFIG_PATH=/app/configs/cancellation.md
+      - NATS_URL=nats://nats:4222
+      - REDIS_URL=redis://redis:6379/0
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
+      - OTEL_SERVICE_NAME=cancellation
+      - LOG_LEVEL=INFO
+    depends_on:
+      nats: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [lab13-net]
+
+  llm-agent:
+    build: ./llm-agent
+    container_name: lab13-llm
+    env_file: .env
+    depends_on:
+      nats: { condition: service_healthy }
+    networks: [lab13-net]
+
+networks:
+  lab13-net:
+    driver: bridge
+
+volumes:
+  redis-data:
