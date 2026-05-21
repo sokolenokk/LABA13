@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/lab13/agents/internal/auction"
 	"github.com/lab13/agents/internal/message"
 )
 
@@ -23,15 +25,81 @@ type bookingHandler struct{ actx AgentCtx }
 func (h *bookingHandler) Handle(ctx context.Context, subject string, env message.Envelope) error {
 	switch subject {
 	case "tasks.booking.bid":
-		// Полноценная аукционная логика — шаг 8. Пока no-op,
-		// чтобы шаги 4 и 8 не конфликтовали.
-		return nil
+		return h.handleBid(ctx, env)
 	case "tasks.booking.assign":
 		return h.handleAssign(ctx, env)
 	default:
 		log.Printf("[%s] unexpected subject %s", h.actx.AgentID, subject)
 		return nil
 	}
+}
+
+// handleBid считает cost-функцию из конфига и публикует BookingOffer.
+// Если номер уже занят кем-то — оффер не отправляем (нет смысла торговаться).
+func (h *bookingHandler) handleBid(ctx context.Context, env message.Envelope) error {
+	if !h.actx.Cfg.Auction.Enabled {
+		return nil
+	}
+	var bid BookingBid
+	if err := env.Decode(&bid); err != nil {
+		return fmt.Errorf("decode bid: %w", err)
+	}
+
+	// Проверяем, не занят ли уже номер: если занят — не участвуем в торгах.
+	roomKey := fmt.Sprintf("room:%s:%s:%s", bid.Room.Hotel, bid.Room.RoomID, bid.CheckIn)
+	if cur, err := h.actx.State.Get(ctx, roomKey); err == nil && cur != "" {
+		log.Printf("[%s] skip bid order=%s room=%s already booked", h.actx.AgentID, bid.OrderID, roomKey)
+		return nil
+	}
+
+	loadFactor := h.currentLoadFactor(ctx)
+	cost, err := auction.Eval(h.actx.Cfg.Auction.CostFormula, map[string]float64{
+		"load_factor":  loadFactor,
+		"hotel_rating": bid.Room.Rating,
+		"price":        float64(bid.Room.Price),
+		"guests":       float64(bid.Guests),
+	})
+	if err != nil {
+		return fmt.Errorf("cost formula: %w", err)
+	}
+
+	offer := BookingOffer{
+		AgentID: h.actx.AgentID,
+		OrderID: bid.OrderID,
+		Cost:    cost,
+	}
+	raw, _ := json.Marshal(offer)
+	out := message.Envelope{
+		TaskID:  env.TaskID,
+		TraceID: env.TraceID,
+		Type:    "booking_offer",
+		Payload: raw,
+		Metadata: message.Metadata{
+			Timestamp:    time.Now().UTC().Format(time.RFC3339Nano),
+			PipelineStep: env.Metadata.PipelineStep + 1,
+			SourceAgent:  h.actx.AgentID,
+		},
+	}
+	data, _ := out.Marshal()
+	log.Printf("[%s] bid order=%s cost=%.3f load=%.2f", h.actx.AgentID, bid.OrderID, cost, loadFactor)
+	return h.actx.Bus.Publish("tasks.booking.offer", data)
+}
+
+// currentLoadFactor читает счётчик "agent:load:<self>" и нормализует к [0..1+].
+// Считаем, что 10 одновременных бронирований = 1.0; больше — допускаем рост выше 1.
+func (h *bookingHandler) currentLoadFactor(ctx context.Context) float64 {
+	if !h.actx.State.Enabled() {
+		return 0
+	}
+	raw, err := h.actx.State.Get(ctx, "agent:load:"+h.actx.AgentID)
+	if err != nil || raw == "" {
+		return 0
+	}
+	n, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0
+	}
+	return n / 10.0
 }
 
 func (h *bookingHandler) handleAssign(ctx context.Context, env message.Envelope) error {

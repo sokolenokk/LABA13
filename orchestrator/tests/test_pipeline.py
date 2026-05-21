@@ -1,9 +1,13 @@
 """Тесты pipeline-движка оркестратора."""
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
+
 import pytest
 
-from app.config import load_settings
+from app.auction import Offer
+from app.config import Settings, load_settings
 from app.message import Envelope, new_envelope
 from app.pipeline import Pipeline
 from app.state import TaskRecord, TaskStore
@@ -22,11 +26,17 @@ class FakeNats:
         self.subscribed.append((subject, handler))
 
 
+def _fast_settings() -> Settings:
+    base = load_settings()
+    # короткое окно аукциона — иначе тесты будут спать по 1.5с
+    return replace(base, auction_window=0.05)
+
+
 @pytest.fixture()
 async def env_pipeline():
     fake = FakeNats()
     store = TaskStore()
-    pipe = Pipeline(nats=fake, store=store, settings=load_settings())  # type: ignore[arg-type]
+    pipe = Pipeline(nats=fake, store=store, settings=_fast_settings())  # type: ignore[arg-type]
     record = await store.create(
         TaskRecord(
             order_id="o-1",
@@ -50,11 +60,12 @@ async def env_pipeline():
 async def test_subscribe_registers_all_result_subjects():
     fake = FakeNats()
     store = TaskStore()
-    pipe = Pipeline(nats=fake, store=store, settings=load_settings())  # type: ignore[arg-type]
+    pipe = Pipeline(nats=fake, store=store, settings=_fast_settings())  # type: ignore[arg-type]
     await pipe.start()
     subs = {s for s, _ in fake.subscribed}
     assert subs == {
         "tasks.search.result",
+        "tasks.booking.offer",
         "tasks.booking.result",
         "tasks.payment.result",
         "tasks.cancellation.result",
@@ -62,7 +73,7 @@ async def test_subscribe_registers_all_result_subjects():
 
 
 @pytest.mark.asyncio
-async def test_search_result_triggers_booking_assign(env_pipeline):
+async def test_search_result_starts_auction_and_assigns_winner(env_pipeline):
     pipe, fake, store, _ = await env_pipeline
     env = new_envelope(
         "search_result",
@@ -80,14 +91,56 @@ async def test_search_result_triggers_booking_assign(env_pipeline):
     )
     await pipe._on_search_result(env, None)  # type: ignore[arg-type]
 
-    assert len(fake.published) == 1
-    subject, out = fake.published[0]
-    assert subject == "tasks.booking.assign"
-    assert out.payload["order_id"] == "o-1"
-    # Выбрали Marriott (рейтинг выше)
-    assert out.payload["room"]["hotel"] == "Marriott"
+    # сначала летит bid (асинхронно из create_task) — подождём до его публикации
+    await asyncio.sleep(0.005)
+    bid_msgs = [m for m in fake.published if m[0] == "tasks.booking.bid"]
+    assert len(bid_msgs) == 1
+    assert bid_msgs[0][1].payload["room"]["hotel"] == "Marriott"
+
+    # имитируем два оффера от двух booking-агентов
+    await pipe._on_booking_offer(
+        new_envelope("booking_offer", {"agent_id": "booking-1", "order_id": "o-1", "cost": 7.0}), None,  # type: ignore[arg-type]
+    )
+    await pipe._on_booking_offer(
+        new_envelope("booking_offer", {"agent_id": "booking-2", "order_id": "o-1", "cost": 3.5}), None,  # type: ignore[arg-type]
+    )
+
+    # дожидаемся закрытия окна аукциона
+    await asyncio.sleep(0.1)
+    assign_msgs = [m for m in fake.published if m[0] == "tasks.booking.assign"]
+    assert len(assign_msgs) == 1
+    assert assign_msgs[0][1].payload["agent_id"] == "booking-2"
+    assert assign_msgs[0][1].payload["room"]["hotel"] == "Marriott"
+
     rec = await store.get("o-1")
     assert rec is not None and rec.status == "booking"
+    assert rec.result["winner"] == "booking-2"
+    assert pytest.approx(rec.result["winner_cost"], abs=1e-9) == 3.5
+    # история переходов: searching → bidding → booking
+    transitions = [(h["from"], h["to"]) for h in rec.history]
+    assert ("searching", "bidding") in transitions
+    assert ("bidding", "booking") in transitions
+
+
+@pytest.mark.asyncio
+async def test_auction_no_bidders_marks_failed(env_pipeline):
+    pipe, fake, store, _ = await env_pipeline
+    env = new_envelope(
+        "search_result",
+        {
+            "order_id": "o-1",
+            "rooms": [{"hotel": "Hilton", "city": "Moscow", "rating": 4.6,
+                       "room_id": "r1", "capacity": 2, "price": 5000}],
+        },
+    )
+    await pipe._on_search_result(env, None)  # type: ignore[arg-type]
+    await asyncio.sleep(0.1)  # окно прошло, офферов не было
+
+    assign_msgs = [m for m in fake.published if m[0] == "tasks.booking.assign"]
+    assert assign_msgs == []
+    rec = await store.get("o-1")
+    assert rec.status == "failed"
+    assert rec.result["reason"] == "no_bidders"
 
 
 @pytest.mark.asyncio

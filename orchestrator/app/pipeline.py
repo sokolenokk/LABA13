@@ -3,18 +3,22 @@
 Подписки на result-сабжекты и логика переходов задачи по статусам:
     searching → bidding → booking → paying → done / failed
 
-На шаге 6 — прямой `tasks.booking.assign` после первого search-результата
-(без аукциона). Шаг 8 заменит assign на bid + сбор offers.
+Шаг 8: между search.result и booking.assign выполняется аукцион:
+    search.result → publish tasks.booking.bid → wait auction_window →
+    pick offer with min cost → publish tasks.booking.assign(agent_id=winner)
+
 Шаг 9 добавит сюда OpenTelemetry-span'ы.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 from nats.aio.msg import Msg
 
 from . import subjects
+from .auction import AuctionBroker, Offer, pick_winner
 from .config import Settings
 from .message import Envelope, new_envelope
 from .nats_client import NatsClient
@@ -28,10 +32,12 @@ class Pipeline:
         self.nats = nats
         self.store = store
         self.settings = settings
+        self.auction = AuctionBroker()
 
     async def start(self) -> None:
         """Подписаться на все result-сабжекты. Вызывается из lifespan."""
         await self.nats.subscribe(subjects.SEARCH_RESULT, self._on_search_result)
+        await self.nats.subscribe(subjects.BOOKING_OFFER, self._on_booking_offer)
         await self.nats.subscribe(subjects.BOOKING_RESULT, self._on_booking_result)
         await self.nats.subscribe(subjects.PAYMENT_RESULT, self._on_payment_result)
         await self.nats.subscribe(subjects.CANCELLATION_RESULT, self._on_cancellation_result)
@@ -55,14 +61,56 @@ class Pipeline:
         chosen = self._choose_room(rooms)
         await self.store.update(
             order_id,
-            status="booking",
+            status="bidding",
             rooms=rooms,
             chosen_room=chosen,
         )
 
-        # Шаг 6: прямой assign (без аукциона). Шаг 8 заменит на bid.
+        # Запускаем аукцион в фоне, чтобы не блокировать NATS-callback.
+        asyncio.create_task(self._run_auction(env, record, chosen))
+
+    async def _run_auction(self, search_env: Envelope, record: TaskRecord, chosen: dict[str, Any]) -> None:
+        order_id = record.order_id
+        await self.auction.open(order_id)
+
+        bid_payload: dict[str, Any] = {
+            "order_id": order_id,
+            "room": chosen,
+            "check_in": record.payload["check_in"],
+            "check_out": record.payload["check_out"],
+            "guests": record.payload["guests"],
+        }
+        bid_env = new_envelope(
+            "booking_bid",
+            bid_payload,
+            task_id=search_env.task_id,
+            trace_id=search_env.trace_id,
+            pipeline_step=search_env.metadata.pipeline_step + 1,
+        )
+        await self.nats.publish(subjects.BOOKING_BID, bid_env)
+        log.info("auction: open order=%s window=%.2fs", order_id, self.settings.auction_window)
+
+        offers = await self.auction.wait(order_id, self.settings.auction_window)
+        winner = pick_winner(offers)
+
+        await self.store.update(
+            order_id,
+            offers=[{"agent_id": o.agent_id, "cost": o.cost} for o in offers],
+        )
+
+        if winner is None:
+            await self.store.update(order_id, status="failed", reason="no_bidders")
+            log.info("auction: no bidders order=%s", order_id)
+            return
+
+        await self.store.update(order_id, status="booking", winner=winner.agent_id, winner_cost=winner.cost)
+        log.info(
+            "auction: winner order=%s agent=%s cost=%.3f offers=%d",
+            order_id, winner.agent_id, winner.cost, len(offers),
+        )
+
         assign_payload: dict[str, Any] = {
-            "agent_id": "",  # пустой = любой свободный booking-worker
+            "agent_id": winner.agent_id,
             "order_id": order_id,
             "room": chosen,
             "check_in": record.payload["check_in"],
@@ -72,12 +120,18 @@ class Pipeline:
         assign_env = new_envelope(
             "booking_assign",
             assign_payload,
-            task_id=env.task_id,
-            trace_id=env.trace_id,
-            pipeline_step=env.metadata.pipeline_step + 1,
+            task_id=search_env.task_id,
+            trace_id=search_env.trace_id,
+            pipeline_step=search_env.metadata.pipeline_step + 2,
         )
         await self.nats.publish(subjects.BOOKING_ASSIGN, assign_env)
-        log.info("pipeline: search→booking order=%s room=%s", order_id, chosen.get("room_id"))
+
+    async def _on_booking_offer(self, env: Envelope, _msg: Msg) -> None:
+        offer = Offer.from_payload(env.payload)
+        accepted = await self.auction.deposit(offer)
+        if accepted:
+            log.debug("offer in: order=%s agent=%s cost=%.3f",
+                      offer.order_id, offer.agent_id, offer.cost)
 
     async def _on_booking_result(self, env: Envelope, _msg: Msg) -> None:
         order_id = env.payload.get("order_id", "")
@@ -145,11 +199,7 @@ class Pipeline:
 
     @staticmethod
     def _choose_room(rooms: list[dict[str, Any]]) -> dict[str, Any]:
-        """Шаг 6: берём комнату с наибольшим рейтингом отеля, при равенстве — дешевле.
-
-        На шаге 8 решение «какую комнату» останется здесь, а кому из booking-агентов
-        её отдать — определит аукцион.
-        """
+        """Берём комнату с наибольшим рейтингом отеля, при равенстве — дешевле."""
         return sorted(
             rooms,
             key=lambda r: (-float(r.get("rating", 0)), int(r.get("price", 0))),
