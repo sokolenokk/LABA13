@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}Задача {{ task.order_id[:8] }} — lab13{% endblock %}
+{% block body %}
+
+<p><a href="/">← все задачи</a></p>
+
+<div class="card">
+  <h2>{{ task.order_id }}
+    <span class="status status-{{ task.status }}">{{ task.status }}</span>
+  </h2>
+  <table>
+    <tr><th>task_id</th><td>{{ task.task_id }}</td></tr>
+    <tr><th>trace_id</th>
+        <td>{% if task.trace_id %}
+              <a href="http://localhost:16686/trace/{{ task.trace_id }}" target="_blank" rel="noopener">
+                {{ task.trace_id }}
+              </a>
+            {% else %}—{% endif %}</td></tr>
+    <tr><th>отель/город</th><td>{{ task.payload.hotel or '—' }} / {{ task.payload.city or '—' }}</td></tr>
+    <tr><th>даты</th><td>{{ task.payload.check_in }} → {{ task.payload.check_out }}</td></tr>
+    <tr><th>гости</th><td>{{ task.payload.guests }}</td></tr>
+    <tr><th>создано</th><td class="muted">{{ task.created_at }}</td></tr>
+    <tr><th>обновлено</th><td class="muted">{{ task.updated_at }}</td></tr>
+  </table>
+</div>
+
+{% if task.result %}
+<div class="card">
+  <h2>Результат</h2>
+  <table>
+    {% for k, v in task.result.items() %}
+    <tr><th>{{ k }}</th>
+        <td><pre style="margin:0">{{ v | tojson(indent=2) }}</pre></td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+
+{% if task.result.get('offers') %}
+<div class="card">
+  <h2>Офферы аукциона</h2>
+  <table>
+    <thead><tr><th>agent_id</th><th>cost</th></tr></thead>
+    <tbody>
+      {% for o in task.result.offers %}
+      <tr>
+        <td>{{ o.agent_id }}{% if o.agent_id == task.result.get('winner') %} 🏆{% endif %}</td>
+        <td>{{ '%.3f' % o.cost }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>История статусов</h2>
+  {% if task.history %}
+  <table>
+    <thead><tr><th>время</th><th>с</th><th>на</th></tr></thead>
+    <tbody>
+      {% for h in task.history %}
+      <tr>
+        <td class="muted">{{ h.at[11:19] }}</td>
+        <td>{{ h.from }}</td>
+        <td><strong>{{ h.to }}</strong></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">переходов пока не было</p>
+  {% endif %}
+</div>
+
+{% if task.status not in ['done', 'failed', 'cancelled'] and task.result.get('booking_id') %}
+<div class="card">
+  <button class="ghost" onclick="cancelTask()">Отменить бронь</button>
+  <p id="cancel-status" class="muted"></p>
+</div>
+<script>
+async function cancelTask() {
+  const r = await fetch('/api/tasks/{{ task.order_id }}/cancel', {method: 'POST'});
+  const j = await r.json().catch(() => ({}));
+  document.getElementById('cancel-status').textContent = r.ok
+    ? 'запрос на отмену отправлен — обновите страницу через пару секунд'
+    : 'ошибка: ' + JSON.stringify(j);
+}
+</script>
+{% endif %}
+
+{% endblock %}

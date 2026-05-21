@@ -9,6 +9,7 @@ from fastapi import FastAPI
 
 from .api.routes import router as api_router
 from .config import settings
+from .dashboard.routes import router as dashboard_router
 from .llm_proxy import LLMProxy
 from .nats_client import NatsClient
 from .orchestrator import Orchestrator
@@ -82,6 +83,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="lab13 orchestrator", lifespan=lifespan)
 app.include_router(api_router)
+app.include_router(dashboard_router)
 
 
 @app.get("/health")

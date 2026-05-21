@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}lab13 — мультиагентная система{% endblock %}</title>
+  <style>
+    :root {
+      --bg: #0e1116; --fg: #e6edf3; --muted: #7d8590;
+      --card: #161b22; --border: #30363d; --accent: #58a6ff;
+      --ok: #3fb950; --warn: #d29922; --bad: #f85149;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+           color: var(--fg); background: var(--bg); }
+    header { padding: 14px 24px; border-bottom: 1px solid var(--border);
+             display: flex; gap: 18px; align-items: baseline; }
+    header h1 { margin: 0; font-size: 18px; }
+    header nav a { color: var(--accent); text-decoration: none; margin-right: 14px; }
+    header .right { margin-left: auto; color: var(--muted); font-size: 12px; }
+    main { padding: 18px 24px; max-width: 1200px; margin: 0 auto; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+            padding: 14px 16px; margin-bottom: 14px; }
+    .card h2 { margin-top: 0; font-size: 15px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border);
+             font-size: 13px; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    tr:last-child td { border-bottom: none; }
+    .status { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px;
+              border: 1px solid var(--border); color: var(--muted); }
+    .status-done, .status-paid { color: var(--ok); border-color: var(--ok); }
+    .status-failed, .status-cancelled { color: var(--bad); border-color: var(--bad); }
+    .status-searching, .status-bidding, .status-booking, .status-paying,
+    .status-cancelling { color: var(--warn); border-color: var(--warn); }
+    form.inline { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px;
+                  align-items: end; }
+    form.inline label { display: flex; flex-direction: column; font-size: 11px;
+                        color: var(--muted); }
+    form.inline input, form.inline textarea {
+      background: var(--bg); color: var(--fg); border: 1px solid var(--border);
+      border-radius: 4px; padding: 5px 8px; font-size: 13px;
+    }
+    button { background: var(--accent); color: #0b1320; border: none;
+             padding: 6px 14px; border-radius: 4px; cursor: pointer; font-weight: 600; }
+    button.ghost { background: transparent; color: var(--fg); border: 1px solid var(--border); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+          padding: 10px; overflow: auto; font-size: 12px; }
+    a { color: var(--accent); }
+    .muted { color: var(--muted); font-size: 12px; }
+    .empty { color: var(--muted); padding: 12px; text-align: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>lab13 · мультиагентная система бронирования</h1>
+    <nav>
+      <a href="/">Задачи</a>
+      <a href="http://localhost:16686" target="_blank" rel="noopener">Jaeger</a>
+      <a href="http://localhost:8222" target="_blank" rel="noopener">NATS</a>
+    </nav>
+    <span class="right">обновлено: <span id="updated-at">—</span></span>
+  </header>
+  <main>{% block body %}{% endblock %}</main>
+</body>
+</html>

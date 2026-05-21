@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block body %}
+
+<div class="grid-2">
+  <div class="card">
+    <h2>Новая бронь</h2>
+    <form id="booking-form" class="inline">
+      <label>Отель <input name="hotel" placeholder="любой" /></label>
+      <label>Город <input name="city" placeholder="любой" /></label>
+      <label>Заезд <input name="check_in" required value="2026-06-01" /></label>
+      <label>Выезд <input name="check_out" required value="2026-06-05" /></label>
+      <label>Гости <input name="guests" type="number" min="1" max="10" value="2" /></label>
+      <button type="submit">Отправить</button>
+    </form>
+    <p id="booking-status" class="muted"></p>
+  </div>
+
+  <div class="card">
+    <h2>Спросить консьержа (LLM)</h2>
+    <form id="llm-form" class="inline" style="grid-template-columns: 1fr auto;">
+      <label>Вопрос <textarea name="question" rows="2" required
+              placeholder="Подскажите тихий отель в центре Москвы для двоих"></textarea></label>
+      <button type="submit">Спросить</button>
+    </form>
+    <p id="llm-status" class="muted"></p>
+    <pre id="llm-answer" style="display:none"></pre>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Задачи <span class="muted" id="task-count">({{ task_count }})</span></h2>
+  <table id="tasks-table">
+    <thead>
+      <tr>
+        <th>order_id</th><th>статус</th><th>отель</th><th>даты</th>
+        <th>гости</th><th>победитель аукциона</th><th>обновлено</th>
+      </tr>
+    </thead>
+    <tbody id="tasks-body">
+      {% for t in tasks %}
+      <tr>
+        <td><a href="/tasks/{{ t.order_id }}">{{ t.order_id[:8] }}</a></td>
+        <td><span class="status status-{{ t.status }}">{{ t.status }}</span></td>
+        <td>{{ t.payload.hotel or t.result.get('chosen_room', {}).get('hotel') or '—' }}</td>
+        <td>{{ t.payload.check_in }} → {{ t.payload.check_out }}</td>
+        <td>{{ t.payload.guests }}</td>
+        <td>
+          {% if t.result.get('winner') %}
+            {{ t.result.winner }} <span class="muted">({{ '%.2f' % t.result.get('winner_cost', 0) }})</span>
+          {% else %}—{% endif %}
+        </td>
+        <td class="muted">{{ t.updated_at[11:19] }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="empty">пока пусто — отправьте первую бронь сверху</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmtTime = (iso) => iso ? iso.slice(11, 19) : '';
+
+async function postJSON(url, body) {
+  const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                              body: JSON.stringify(body)});
+  return [r.ok, await r.json().catch(() => ({}))];
+}
+
+$('booking-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const body = Object.fromEntries(fd.entries());
+  body.guests = Number(body.guests || 1);
+  const [ok, data] = await postJSON('/api/booking', body);
+  $('booking-status').textContent = ok
+    ? `OK · order_id=${data.order_id}`
+    : `ошибка: ${JSON.stringify(data)}`;
+  refresh();
+});
+
+$('llm-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const [ok, data] = await postJSON('/api/llm/query', {question: fd.get('question')});
+  if (!ok) { $('llm-status').textContent = 'ошибка: ' + JSON.stringify(data); return; }
+  const taskId = data.task_id;
+  $('llm-status').textContent = `task=${taskId.slice(0,8)} ждём ответ…`;
+  // poll до 15 секунд
+  for (let i = 0; i < 30; i++) {
+    await new Promise(r => setTimeout(r, 500));
+    const r = await fetch('/api/llm/' + taskId);
+    if (r.status === 200) {
+      const j = await r.json();
+      $('llm-answer').style.display = 'block';
+      $('llm-answer').textContent = (j.answer.answer || '') + '\n\n— ' + (j.answer.source || '?');
+      $('llm-status').textContent = '';
+      return;
+    }
+  }
+  $('llm-status').textContent = 'таймаут (LLM-агент не отвечает)';
+});
+
+async function refresh() {
+  const r = await fetch('/api/tasks');
+  if (!r.ok) return;
+  const j = await r.json();
+  $('task-count').textContent = `(${j.count})`;
+  $('updated-at').textContent = new Date().toLocaleTimeString();
+  const tbody = $('tasks-body');
+  const sorted = j.items.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  if (sorted.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty">пока пусто — отправьте первую бронь сверху</td></tr>';
+    return;
+  }
+  tbody.innerHTML = sorted.map(t => {
+    const hotel = (t.payload && t.payload.hotel) || (t.result && t.result.chosen_room && t.result.chosen_room.hotel) || '—';
+    const winner = (t.result && t.result.winner)
+      ? `${t.result.winner} <span class="muted">(${Number(t.result.winner_cost||0).toFixed(2)})</span>`
+      : '—';
+    return `<tr>
+      <td><a href="/tasks/${t.order_id}">${t.order_id.slice(0,8)}</a></td>
+      <td><span class="status status-${t.status}">${t.status}</span></td>
+      <td>${hotel}</td>
+      <td>${t.payload.check_in} → ${t.payload.check_out}</td>
+      <td>${t.payload.guests}</td>
+      <td>${winner}</td>
+      <td class="muted">${fmtTime(t.updated_at)}</td>
+    </tr>`;
+  }).join('');
+}
+setInterval(refresh, 2000);
+refresh();
+</script>
+
+{% endblock %}
