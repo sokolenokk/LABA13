@@ -136,8 +136,10 @@ docker compose exec redis redis-cli --scan --pattern 'agent:load:*' | xargs -I{}
 
 ## Известные ограничения
 
-- На macOS Docker Desktop порт 6379 проброшен на host, поэтому редис
-  одиночный. Для прод-сценария понадобится Redis Cluster.
+- Redis в проекте одиночный (для прод-сценария понадобится Redis Cluster).
+  С хоста проброшен порт 6379. Если он у вас занят локальным Redis,
+  создайте `docker-compose.override.yml` (он в .gitignore) с
+  ремапом — пример лежит в `docker-compose.override.example.yml`.
 - `room:…` ключи в Redis имеют TTL = срок проживания + 24ч. Если у вас
   поток в сотни тысяч заявок — пересмотрите политику очистки.
 - При `--scale orchestrator=N` нужно поднять отдельно — у него фиксированный
