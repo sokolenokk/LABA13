@@ -1,0 +1,83 @@
+package role
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/lab13/agents/internal/config"
+	"github.com/lab13/agents/internal/message"
+	"github.com/lab13/agents/internal/nats"
+	"github.com/lab13/agents/internal/state"
+)
+
+// AgentCtx — то, что роль получает при запуске. Через него она ходит в NATS/Redis
+// и читает свой конфиг.
+type AgentCtx struct {
+	AgentID string
+	Cfg     *config.Config
+	Bus     *nats.Bus
+	State   *state.Store
+}
+
+// Handler — то, что роль умеет: обрабатывать пришедшее сообщение по конкретному subject.
+// Должен быть thread-safe (queue-группа NATS вызывает параллельно).
+type Handler interface {
+	Handle(ctx context.Context, subject string, env message.Envelope) error
+}
+
+// Factory создаёт Handler для конкретной роли.
+type Factory func(AgentCtx) (Handler, error)
+
+var registry = map[string]Factory{}
+
+// Register должна вызываться из init() каждой роли.
+func Register(name string, f Factory) {
+	if _, exists := registry[name]; exists {
+		panic("role already registered: " + name)
+	}
+	registry[name] = f
+}
+
+// Build находит фабрику и собирает Handler по роли из конфига.
+func Build(actx AgentCtx) (Handler, error) {
+	f, ok := registry[actx.Cfg.Role]
+	if !ok {
+		return nil, fmt.Errorf("unknown role %q (registered: %v)", actx.Cfg.Role, names())
+	}
+	return f(actx)
+}
+
+// Has сообщает, зарегистрирована ли фабрика для роли.
+func Has(name string) bool {
+	_, ok := registry[name]
+	return ok
+}
+
+func names() []string {
+	out := make([]string, 0, len(registry))
+	for k := range registry {
+		out = append(out, k)
+	}
+	return out
+}
+
+// SubscribeAll вешает на bus все subjects из конфига и роутит входящие в Handler.
+func SubscribeAll(actx AgentCtx, h Handler) error {
+	for _, subj := range actx.Cfg.Subscribes {
+		subj := subj
+		_, err := actx.Bus.Subscribe(subj, func(subject string, data []byte) error {
+			env, err := message.Unmarshal(data)
+			if err != nil {
+				log.Printf("[%s] bad envelope on %s: %v", actx.AgentID, subject, err)
+				return nil
+			}
+			return h.Handle(context.Background(), subject, env)
+		})
+		if err != nil {
+			return fmt.Errorf("subscribe %s: %w", subj, err)
+		}
+		log.Printf("[%s] subscribed to %s (queue=%q)", actx.AgentID, subj, actx.Cfg.QueueGroup)
+	}
+	return nil
+}
