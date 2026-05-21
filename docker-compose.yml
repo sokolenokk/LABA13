@@ -127,6 +127,9 @@ services:
     build: ./llm-agent
     container_name: lab13-llm
     env_file: .env
+    environment:
+      - NATS_URL=nats://nats:4222
+      - LOG_LEVEL=INFO
     depends_on:
       nats: { condition: service_healthy }
     networks: [lab13-net]

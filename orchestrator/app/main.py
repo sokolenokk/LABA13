@@ -9,6 +9,7 @@ from fastapi import FastAPI
 
 from .api.routes import router as api_router
 from .config import settings
+from .llm_proxy import LLMProxy
 from .nats_client import NatsClient
 from .orchestrator import Orchestrator
 from .pipeline import Pipeline
@@ -54,12 +55,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     orchestrator = Orchestrator(nats=nats, store=store)
     pipeline = Pipeline(nats=nats, store=store, settings=settings)
     await pipeline.start()
+    llm = LLMProxy(nats=nats)
+    await llm.start()
 
     app.state.nats = nats
     app.state.redis = mirror
     app.state.store = store
     app.state.orchestrator = orchestrator
     app.state.pipeline = pipeline
+    app.state.llm = llm
 
     log.info("orchestrator ready nats=%s redis=%s",
              settings.nats_url, "on" if mirror else "off")

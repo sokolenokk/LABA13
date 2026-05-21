@@ -6,6 +6,7 @@ from datetime import date
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
+from ..llm_proxy import LLMProxy
 from ..orchestrator import Orchestrator
 from ..pipeline import Pipeline
 from ..state import TaskStore
@@ -42,6 +43,14 @@ def _pipeline(request: Request) -> Pipeline:
     return request.app.state.pipeline  # type: ignore[no-any-return]
 
 
+def _llm(request: Request) -> LLMProxy:
+    return request.app.state.llm  # type: ignore[no-any-return]
+
+
+class LLMQuery(BaseModel):
+    question: str = Field(..., min_length=1, max_length=2000)
+
+
 @router.post("/booking", status_code=202)
 async def create_booking(body: BookingRequest, request: Request) -> dict:
     record = await _orch(request).start_booking(body.model_dump())
@@ -68,3 +77,17 @@ async def cancel_task(order_id: str, request: Request) -> dict:
     if record is None:
         raise HTTPException(status_code=404, detail="task not found or has no booking_id yet")
     return {"order_id": order_id, "status": "cancelling"}
+
+
+@router.post("/llm/query", status_code=202)
+async def llm_query(body: LLMQuery, request: Request) -> dict:
+    task_id = await _llm(request).ask(body.question)
+    return {"task_id": task_id, "status": "pending"}
+
+
+@router.get("/llm/{task_id}")
+async def llm_answer(task_id: str, request: Request) -> dict:
+    answer = await _llm(request).get(task_id)
+    if answer is None:
+        raise HTTPException(status_code=404, detail="not ready or unknown task_id")
+    return {"task_id": task_id, "answer": answer}
