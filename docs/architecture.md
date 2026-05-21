@@ -92,12 +92,16 @@ flowchart LR
 
 | Префикс | Кто пишет | Что |
 |---|---|---|
-| `room:<hotel>:<room>:<date>` | booking | атомарный захват номера (SETNX) |
-| `order:<order_id>` | booking | детали брони (для отмены) |
-| `agent:load:<agent_id>` | booking | счётчик заказов агента (вход в cost) |
-| `room_search:cache:<hash>` | room-search | кеш поиска на 60с |
+| `booking:room:<hotel>:<room>:<date>` | booking | атомарный захват номера (SETNX) |
+| `booking:order:<order_id>` | booking | детали брони (для отмены) |
+| `booking:agent:load:<agent_id>` | booking | счётчик заказов агента (вход в cost) |
+| `search:cache:<hash>` | room-search | кеш поиска на 60с |
 | `orch:task:<order_id>` | orchestrator | JSON-снимок TaskRecord |
 | `orch:tasks` | orchestrator | SET всех order_id для warmup |
+
+Префиксы `booking:` и `search:` задаются в `agents/configs/<role>.md`
+полем `state.prefix` — обёртка `state.Store` сама добавляет их к ключам,
+поэтому в коде роли префикс не виден.
 
 ## Где смотреть
 

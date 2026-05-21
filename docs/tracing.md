@@ -15,14 +15,19 @@
 Оркестратор в `start_booking` создаёт span и кладёт его **trace_id**
 (`32 hex символа`) в `Envelope.trace_id` — это поле живёт в каждом NATS-сообщении
 от Go-агентов. Когда `role.SubscribeAll` (см. `agents/internal/role/role.go`)
-обрабатывает входящее сообщение, он стартует свой span и кладёт `envelope.trace_id`
-как атрибут. Jaeger группирует все спаны с одинаковым trace_id в одну трассу.
+обрабатывает входящее сообщение, он парсит этот trace_id и стартует свой
+span как **child** под общим trace (`ContextWithRemoteSpanContext`).
+В Jaeger UI вся цепочка заказа схлопывается в один trace: открыли заказ
+→ видим `orchestrator.start_booking`, `handle tasks.search`, три параллельных
+`handle tasks.booking.bid`, `handle tasks.booking.assign`, `handle tasks.payment`.
 
-> ⚠️ Сейчас формальный W3C `traceparent` мы не пробрасываем — поле trace_id
-> идёт «по-простому» через envelope. Спаны Go-агента будут в той же трассе
-> по поиску `envelope.trace_id=…`, но не как child-span'ы. Этого достаточно
-> для лабораторной (видно весь путь), но для прод-сценария нужно бы
-> подключить `propagation.Inject/Extract`.
+> ℹ️ Формальный W3C `traceparent` (через NATS headers) мы не используем —
+> trace_id передаётся через поле в JSON-envelope. Это проще, и для
+> лабораторной этого достаточно. Spans под `pipeline.auction` иногда
+> остаются в отдельном trace, потому что аукцион запускается через
+> `asyncio.create_task` и теряет родительский OTel-контекст — это лечится
+> подменой на `asyncio.shield + ContextManager`, но в scope лабораторной
+> не входит.
 
 ## Как найти трассу заказа
 

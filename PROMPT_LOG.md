@@ -100,3 +100,23 @@ Python: `orchestrator/tests/test_pipeline_e2e.py` — единственный h
 **Цель:** Завершить лабораторную: расширить `docs/scaling.md` до полноценного demo-протокола, добавить healthcheck оркестратору и финально прогнать все тесты.
 **Промпт (суть):** «Пересобери `docs/scaling.md`: после описания механики добавь пошаговую секцию "Демо-проверка" из 6 пунктов — поднять стек `--scale booking=3 -d`, отправить заявку через `curl POST /api/booking`, посмотреть логи `docker compose logs booking | grep bid|booked` (≥3 разных agent_id), посмотреть trace в Jaeger UI (Service=orchestrator, Operation=pipeline.auction), посмотреть Redis `KEYS '*'` и `agent:load:*`, стресс-тест из bash-цикла на 10 заявок. В конце — чек-лист готовности к сдаче. В `docker-compose.yml` добавить healthcheck для orchestrator (curl /health). Проверь `docker compose config --quiet` и прогони полный набор тестов.»
 **Результат:** `docs/scaling.md` переписан с подробной демо-инструкцией и чек-листом. В `docker-compose.yml` добавлен healthcheck для orchestrator. `docker compose config --quiet` → exit 0 (синтаксис валиден). Финальный прогон: **Go 4 пакета ok, orchestrator 34/34, llm-agent 7/7** — все зелёные. Лабораторная готова к сдаче. Реальный прогон стека через `docker compose up` локально не делался (на машине разработки не запущен Docker daemon во время написания) — это надо сделать перед сдачей по инструкции из `docs/scaling.md`.
+
+## [2026-05-21 19:50] Пост-ревью отладка: реальный прогон + фиксы
+**Модель:** Claude Code (Opus 4.7)
+**Цель:** Поднять стек на машине пользователя и довести до зелёного состояния.
+**Что нашёл и починил:**
+1. `agents/Dockerfile`: образ `golang:1.22-alpine`, а `go.mod` после OTel-обновления требует `go 1.25.0`. Поменял базовый образ на `golang:1.25-alpine`.
+2. `docker-compose.yml`: `jaegertracing/all-in-one:1.62` — тег был удалён из Docker Hub. Заменил на `:1.62.0`.
+3. На машине пользователя порты 6379 и 8000 заняты другими проектами. Создал `docker-compose.override.yml` (в `.gitignore`) + пример `docker-compose.override.example.yml` с ремапом на 6380/8080. Использовал `ports: !override`, иначе Compose **суммирует** список портов с base.
+4. OTel: Go-агенты слали спаны в **отдельные** traces, потому что `SubscribeAll` стартовал span без родительского контекста. Добавил `parseTraceID` + `trace.ContextWithRemoteSpanContext`: agent-span теперь стартует под trace, который оркестратор положил в `Envelope.TraceID`. Проверил: один заказ → 9 spans в одной трассе (orchestrator, room-search, 3×booking, payment).
+5. Обновил `docs/architecture.md` (правильные префиксы Redis-ключей: `booking:room:…`, `search:cache:…`) и `docs/tracing.md` (про propagation).
+
+**Боевые тесты, которые я прогнал:**
+- POST /api/booking → done за ~1.9с, 3 booking-агента, победитель честно выбран по min cost.
+- 10 заявок подряд → балансировка победителей 1/9 между двумя агентами.
+- POST /cancel → done → cancelled, refund 9200.
+- POST /llm/query → mock-ответ (без OPENROUTER_API_KEY).
+- Jaeger UI на :16686, дашборд на :8080 (локальный override).
+- Redis-ключи: `booking:room:*`, `booking:agent:load:*`, `booking:order:*`, `search:cache:*`, `orch:task:*`, `orch:tasks` — все заполняются.
+
+**Знаемое ограничение:** span `pipeline.auction` иногда остаётся в отдельном trace (asyncio.create_task теряет OTel-контекст). Документировано в `docs/tracing.md`.

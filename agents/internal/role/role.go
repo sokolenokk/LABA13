@@ -2,6 +2,7 @@ package role
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"log"
 
@@ -15,6 +16,23 @@ import (
 	"github.com/lab13/agents/internal/state"
 	"github.com/lab13/agents/internal/tracing"
 )
+
+// parseTraceID превращает 32-hex строку из envelope.trace_id в OTel TraceID.
+func parseTraceID(s string) (trace.TraceID, bool) {
+	if len(s) != 32 {
+		return trace.TraceID{}, false
+	}
+	raw, err := hex.DecodeString(s)
+	if err != nil || len(raw) != 16 {
+		return trace.TraceID{}, false
+	}
+	var tid trace.TraceID
+	copy(tid[:], raw)
+	if !tid.IsValid() {
+		return trace.TraceID{}, false
+	}
+	return tid, true
+}
 
 // AgentCtx — то, что роль получает при запуске. Через него она ходит в NATS/Redis
 // и читает свой конфиг.
@@ -69,6 +87,8 @@ func names() []string {
 
 // SubscribeAll вешает на bus все subjects из конфига и роутит входящие в Handler.
 // Каждое сообщение оборачивается в OpenTelemetry-span с атрибутами роли/subject/task_id.
+// Если envelope.TraceID валидный 32-hex (отправил оркестратор), span стартует как child
+// под общим trace — в Jaeger UI вся цепочка заказа схлопывается в одну трассу.
 func SubscribeAll(actx AgentCtx, h Handler) error {
 	tracer := tracing.Tracer("lab13/agent/" + actx.Cfg.Role)
 	for _, subj := range actx.Cfg.Subscribes {
@@ -79,7 +99,17 @@ func SubscribeAll(actx AgentCtx, h Handler) error {
 				log.Printf("[%s] bad envelope on %s: %v", actx.AgentID, subject, err)
 				return nil
 			}
-			ctx, span := tracer.Start(context.Background(), "handle "+subject,
+			parentCtx := context.Background()
+			if tid, ok := parseTraceID(env.TraceID); ok {
+				sc := trace.NewSpanContext(trace.SpanContextConfig{
+					TraceID:    tid,
+					SpanID:     trace.SpanID{1, 2, 3, 4, 5, 6, 7, 8}, // фейковый parent span id — Jaeger подсунет наш как корень в этом trace_id
+					TraceFlags: trace.FlagsSampled,
+					Remote:     true,
+				})
+				parentCtx = trace.ContextWithRemoteSpanContext(parentCtx, sc)
+			}
+			ctx, span := tracer.Start(parentCtx, "handle "+subject,
 				trace.WithSpanKind(trace.SpanKindConsumer),
 				trace.WithAttributes(
 					attribute.String("messaging.system", "nats"),
