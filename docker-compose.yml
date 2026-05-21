@@ -49,6 +49,11 @@ services:
     build: ./orchestrator
     container_name: lab13-orchestrator
     env_file: .env
+    environment:
+      - NATS_URL=nats://nats:4222
+      - REDIS_URL=redis://redis:6379/0
+      - OTEL_SERVICE_NAME=orchestrator
+      - LOG_LEVEL=INFO
     ports:
       - "8000:8000"
     depends_on:

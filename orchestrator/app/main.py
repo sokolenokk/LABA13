@@ -12,6 +12,7 @@ from .config import settings
 from .nats_client import NatsClient
 from .orchestrator import Orchestrator
 from .pipeline import Pipeline
+from .redis_state import RedisTaskMirror
 from .state import TaskStore
 
 
@@ -30,21 +31,36 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     nats = NatsClient(settings.nats_url)
     await nats.connect()
 
-    store = TaskStore()
+    mirror: RedisTaskMirror | None
+    try:
+        mirror = RedisTaskMirror.from_url(settings.redis_url)
+        # ping через get несуществующего ключа — проверяет соединение
+        await mirror.get("__ping__")
+        log.info("connected to Redis at %s", settings.redis_url)
+    except Exception:  # noqa: BLE001
+        log.exception("Redis unavailable — продолжаем без зеркала")
+        mirror = None
+
+    store = TaskStore(mirror=mirror)
+    await store.warmup()
     orchestrator = Orchestrator(nats=nats, store=store)
     pipeline = Pipeline(nats=nats, store=store, settings=settings)
     await pipeline.start()
 
     app.state.nats = nats
+    app.state.redis = mirror
     app.state.store = store
     app.state.orchestrator = orchestrator
     app.state.pipeline = pipeline
 
-    log.info("orchestrator ready, nats=%s", settings.nats_url)
+    log.info("orchestrator ready nats=%s redis=%s",
+             settings.nats_url, "on" if mirror else "off")
     try:
         yield
     finally:
         await nats.close()
+        if mirror is not None:
+            await mirror.close()
         log.info("orchestrator stopped")
 
 
@@ -55,7 +71,9 @@ app.include_router(api_router)
 @app.get("/health")
 async def health() -> dict[str, object]:
     nats = getattr(app.state, "nats", None)
+    redis = getattr(app.state, "redis", None)
     return {
         "status": "ok",
         "nats_connected": bool(nats and nats.connected),
+        "redis_connected": redis is not None,
     }

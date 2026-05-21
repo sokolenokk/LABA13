@@ -14,3 +14,4 @@ opentelemetry-instrumentation-fastapi==0.49b2
 
 pytest==8.3.3
 pytest-asyncio==0.24.0
+fakeredis==2.26.1
