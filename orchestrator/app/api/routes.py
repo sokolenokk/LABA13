@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
 from ..orchestrator import Orchestrator
+from ..pipeline import Pipeline
 from ..state import TaskStore
 
 router = APIRouter(prefix="/api", tags=["api"])
@@ -37,6 +38,10 @@ def _store(request: Request) -> TaskStore:
     return request.app.state.store  # type: ignore[no-any-return]
 
 
+def _pipeline(request: Request) -> Pipeline:
+    return request.app.state.pipeline  # type: ignore[no-any-return]
+
+
 @router.post("/booking", status_code=202)
 async def create_booking(body: BookingRequest, request: Request) -> dict:
     record = await _orch(request).start_booking(body.model_dump())
@@ -55,3 +60,11 @@ async def get_task(order_id: str, request: Request) -> dict:
     if item is None:
         raise HTTPException(status_code=404, detail="task not found")
     return item.to_dict()
+
+
+@router.post("/tasks/{order_id}/cancel", status_code=202)
+async def cancel_task(order_id: str, request: Request) -> dict:
+    record = await _pipeline(request).request_cancellation(order_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="task not found or has no booking_id yet")
+    return {"order_id": order_id, "status": "cancelling"}

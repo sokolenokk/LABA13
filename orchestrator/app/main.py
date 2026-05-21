@@ -11,6 +11,7 @@ from .api.routes import router as api_router
 from .config import settings
 from .nats_client import NatsClient
 from .orchestrator import Orchestrator
+from .pipeline import Pipeline
 from .state import TaskStore
 
 
@@ -31,10 +32,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     store = TaskStore()
     orchestrator = Orchestrator(nats=nats, store=store)
+    pipeline = Pipeline(nats=nats, store=store, settings=settings)
+    await pipeline.start()
 
     app.state.nats = nats
     app.state.store = store
     app.state.orchestrator = orchestrator
+    app.state.pipeline = pipeline
 
     log.info("orchestrator ready, nats=%s", settings.nats_url)
     try:
