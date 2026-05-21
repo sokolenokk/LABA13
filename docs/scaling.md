@@ -1,13 +1,76 @@
 # Масштабирование booking-агентов
 
-Лабораторная работа требует «динамическое масштабирование». По согласованию с
-преподавателем мы делаем **упрощённую** версию: реальный автоскейлер через
-Docker API/K8s — за рамками, а демонстрация горизонтального масштабирования
-делается одной командой `docker compose --scale`.
+В работе **два** способа масштабирования:
+
+1. **Автоматический** — отдельный сервис `autoscaler/` через Docker SDK сам поднимает
+   и гасит booking-контейнеры в зависимости от метрик. Это реализация задания
+   №5 («автозапуск дополнительных экземпляров при длине очереди > N»).
+2. **Ручной** — `docker compose up --scale booking=N` для демонстрации,
+   что queue-group и аукцион работают корректно при любом количестве агентов.
 
 ---
 
-## Запуск трёх booking-агентов параллельно
+## Автоскейлер (`autoscaler/`)
+
+Сервис стартует вместе со стеком (`docker compose up --build`). Раз в
+`AUTOSCALE_INTERVAL` секунд (по умолчанию 5) он:
+
+1. Читает из Redis:
+   - **`pending`** — число активных задач (`orch:tasks` с статусом
+     `searching/bidding/booking/paying/cancelling`)
+   - **`load`** — сумма всех `booking:agent:load:*`
+2. Считает целевое число агентов:
+   ```
+   pressure = pending + load
+   target   = ceil(pressure / AUTOSCALE_PER_AGENT)
+   target   = clamp(target, AUTOSCALE_MIN, AUTOSCALE_MAX)
+   ```
+3. Двигается к target шагом не более `AUTOSCALE_STEP` за тик (антишторм).
+4. Через Docker SDK поднимает или гасит контейнеры booking-сервиса (клонирует
+   существующий шаблон с теми же env, сетью и labels compose-проекта).
+
+### Параметры (env-переменные)
+
+| ENV | По умолчанию | Что |
+|---|---|---|
+| `AUTOSCALE_INTERVAL` | `5` сек | период тика |
+| `AUTOSCALE_MIN` | `1` | минимум booking-агентов |
+| `AUTOSCALE_MAX` | `5` | максимум booking-агентов |
+| `AUTOSCALE_PER_AGENT` | `2.0` | «комфортная» нагрузка на одного агента |
+| `AUTOSCALE_STEP` | `1` | сколько максимум менять за один тик |
+| `AUTOSCALE_SERVICE` | `booking` | имя compose-сервиса для масштабирования |
+| `COMPOSE_PROJECT_NAME` | `lab13` | проект, в котором ищем контейнеры |
+
+### Как убедиться, что работает
+
+```bash
+docker compose logs -f autoscaler | grep tick
+```
+
+Пример вывода под нагрузкой (10 заявок подряд):
+
+```
+tick pending=4 load=2 current=1 target=2     # +1
+tick pending=6 load=5 current=2 target=3     # +1
+tick pending=4 load=8 current=3 target=4     # +1
+tick pending=1 load=10 current=4 target=5    # +1 (упёрся в MAX)
+tick pending=0 load=0 current=5 target=1     # …пресс упал, начнёт гасить
+tick pending=0 load=0 current=5 target=4     # −1
+tick pending=0 load=0 current=4 target=3     # −1
+```
+
+В Docker Desktop / `docker ps` увидите, что число booking-контейнеров
+действительно меняется.
+
+### Доступ к Docker daemon
+
+Контейнер autoscaler монтирует `/var/run/docker.sock` — это даёт ему
+возможность управлять контейнерами на хосте. В прод-сценарии этот доступ
+ограничивают через socket proxy или dedicated user.
+
+---
+
+## Запуск трёх booking-агентов параллельно (ручной режим)
 
 ```bash
 cp .env.example .env                     # один раз, перед первым запуском
@@ -116,23 +179,28 @@ docker compose exec redis redis-cli --scan --pattern 'agent:load:*' | xargs -I{}
 
 После прогона выше:
 
-- [ ] `docker compose up --scale booking=3 --build` поднимает всё без падений
+- [ ] `docker compose up --build` поднимает всё без падений, включая `lab13-autoscaler`
 - [ ] Дашборд `:8000` рендерит таблицу задач, статусы меняются в реальном времени
+- [ ] `docker compose logs autoscaler | grep tick` показывает реальные tick-строки
+- [ ] При стрессе (5–10 заявок подряд) число booking-контейнеров в `docker ps` растёт
 - [ ] В логах `docker compose logs booking | grep bid` ≥ 3 разных `agent_id` на одну заявку
-- [ ] В Jaeger UI у `pipeline.auction` ≥ 2 дочерних спана с разными `agent.id`
-- [ ] `redis-cli` показывает заполненные `agent:load:*` (распределение, а не нули)
+- [ ] В Jaeger UI один заказ — одна трасса с несколькими сервисами
+- [ ] `redis-cli` показывает заполненные `booking:agent:load:*` (распределение, а не нули)
 - [ ] `curl -X POST /api/tasks/<id>/cancel` приводит задачу к статусу `cancelled`
 
 ---
 
-## Когда хочется реального автоскейлера
+## Расширения
 
-Можно встроить cAdvisor + Docker API или K8s HPA, ориентируясь на:
+Если захочется пойти дальше учебного автоскейлера:
 
-- среднюю загрузку (Redis `agent:load:*`)
-- длину очереди ждущих заказов в NATS (через JetStream API)
-
-В рамках лабораторной мы это **не делаем** — см. CLAUDE.md §2 «Не делаем (явно)».
+- **Kubernetes HPA** вместо Docker SDK — те же метрики (Redis-ключи) можно
+  выставить через Prometheus exporter, HPA подцепится через
+  `custom.metrics.k8s.io`.
+- **JetStream-метрики** — длина очереди прямо из NATS (сейчас мы считаем
+  только активные задачи в Redis, а не реальные неподтверждённые сообщения).
+- **Predictive scaling** — учитывать тренд (последние 5 тиков), а не
+  мгновенное давление.
 
 ## Известные ограничения
 

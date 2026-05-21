@@ -47,6 +47,10 @@ services:
 
   orchestrator:
     build: ./orchestrator
+    # NB: фиксированный container_name + проброс порта 8000 означают, что
+    # `docker compose up --scale orchestrator=N` НЕ сработает (порт + имя
+    # уникальны на хосте). Это сознательно: оркестратор — singleton по дизайну
+    # (он держит in-memory таски и подписки). Масштабируем только агенты.
     container_name: lab13-orchestrator
     env_file: .env
     environment:
@@ -138,6 +142,30 @@ services:
       - LOG_LEVEL=INFO
     depends_on:
       nats: { condition: service_healthy }
+    networks: [lab13-net]
+
+  # ─────────────── Автоскейлер (закрывает задание №5) ───────────────
+  # Раз в N секунд читает метрики из Redis (pending-задачи + load booking-агентов)
+  # и через Docker SDK поднимает/гасит booking-контейнеры в пределах [min, max].
+  # Подробности — docs/scaling.md.
+  autoscaler:
+    build: ./autoscaler
+    container_name: lab13-autoscaler
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - COMPOSE_PROJECT_NAME=lab13
+      - AUTOSCALE_SERVICE=booking
+      - AUTOSCALE_MIN=1
+      - AUTOSCALE_MAX=5
+      - AUTOSCALE_PER_AGENT=2.0
+      - AUTOSCALE_INTERVAL=5
+      - AUTOSCALE_STEP=1
+      - LOG_LEVEL=INFO
+    depends_on:
+      redis: { condition: service_healthy }
+    volumes:
+      # Docker SDK ходит в docker daemon хоста — нужно пробросить сокет
+      - /var/run/docker.sock:/var/run/docker.sock
     networks: [lab13-net]
 
 networks:

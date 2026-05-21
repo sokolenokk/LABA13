@@ -43,18 +43,18 @@ docker compose up --scale booking=3 --build
 
 ---
 
-## Выполненные задания повышенной сложности (7 из 8)
+## Выполненные задания повышенной сложности (8 из 8)
 
 - [x] **1.** Полная система из 3–5 агентов на Go (4 роли через универсального агента + конфиги)
 - [x] **2.** Pipeline: `Room Search → Booking → Payment` плюс ветка отмены (`Cancellation`)
 - [x] **3.** Распределённая трассировка (OpenTelemetry + Jaeger), [`docs/tracing.md`](docs/tracing.md)
 - [x] **4.** Состояние в Redis (брони с TTL, кеш поиска, зеркало задач оркестратора с warmup после рестарта)
-- [x] **5.** Демо динамического масштабирования через `docker compose up --scale booking=N`, [`docs/scaling.md`](docs/scaling.md)
+- [x] **5.** Динамическое автомасштабирование: отдельный сервис `autoscaler/` через Docker SDK раз в N секунд читает метрики из Redis (`pending` + `agent:load:*`) и поднимает/гасит booking-контейнеры в пределах `[min, max]`, [`docs/scaling.md`](docs/scaling.md)
 - [x] **6.** Аукционное распределение задач между booking-агентами (cost-формула из md-конфига роли), [`docs/auction.md`](docs/auction.md)
 - [x] **7.** LLM-агент (Python + OpenRouter, модель DeepSeek; mock-fallback без ключа)
 - [x] **8.** Web-интерфейс (FastAPI + Jinja2) — форма брони, LLM-чат, список задач с polling, страница деталей со ссылкой на Jaeger trace
 
-Не выполнено (по согласованию): настоящий автоскейлер через Docker API / K8s — вместо него демо `--scale`.
+Все 8 заданий выполнены.
 
 ---
 
@@ -64,6 +64,7 @@ docker compose up --scale booking=3 --build
 agents/         универсальный Go-агент + 4 MD-конфига ролей + cost-калькулятор аукциона
 orchestrator/   Python: FastAPI + pipeline + аукцион + Redis-зеркало + dashboard
 llm-agent/      Python: LLM-консьерж (OpenRouter / DeepSeek)
+autoscaler/     Python: автоскейлер booking-агентов через Docker SDK + метрики из Redis
 docs/           architecture, pipeline, auction, scaling, tracing
 PROMPT_LOG.md   журнал работы с Claude Code (Opus 4.7), пошагово
 ```
@@ -73,15 +74,18 @@ PROMPT_LOG.md   журнал работы с Claude Code (Opus 4.7), пошаг�
 ```bash
 cd agents      && go test ./...                          # 4 пакета (auction, config, message, role)
 cd orchestrator && python -m venv .venv && \
-                  .venv/bin/pip install -r requirements.txt && \
+                  .venv/bin/pip install -r requirements-dev.txt && \
                   .venv/bin/python -m pytest tests/       # 34 кейса
 cd llm-agent   && python -m venv .venv && \
                   .venv/bin/pip install -r requirements-dev.txt && \
                   .venv/bin/python -m pytest tests/       # 7 кейсов
+cd autoscaler  && python -m venv .venv && \
+                  .venv/bin/pip install -r requirements-dev.txt && \
+                  .venv/bin/python -m pytest tests/       # 12 кейсов
 ```
 
-Все Python-зависимости тестов (`fakeredis`, `pytest-asyncio`) — в `requirements*-dev`,
-в production-образ не попадают.
+Все Python-зависимости тестов (`fakeredis`, `pytest-asyncio`) — в `requirements-dev.txt`,
+в production-образ не попадают: каждый Dockerfile ставит только `requirements.txt`.
 
 ## REST API оркестратора
 

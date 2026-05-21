@@ -14,6 +14,7 @@
 | **payment** агент | Go | псевдо-эквайринг |
 | **cancellation** агент | Go | отмена брони и возврат |
 | **llm-agent** | Python 3.11, httpx | OpenRouter / DeepSeek для консьержа |
+| **autoscaler** | Python 3.11, docker SDK | следит за метриками в Redis и сам поднимает/гасит booking-агентов |
 | **NATS 2.10** | — | брокер событий |
 | **Redis 7** | — | состояние (брони, кеш, счётчики, зеркало задач оркестратора) |
 | **Jaeger** | — | OTLP-приёмник трасс + UI на `:16686` |
@@ -58,6 +59,10 @@ flowchart LR
 
   llm["llm-agent (Python)<br/>DeepSeek via OpenRouter"]
   llm <--> nats
+
+  scaler["autoscaler<br/>Docker SDK"]
+  scaler -->|read metrics| redis
+  scaler -.->|start/stop| b2
 
   rs -. trace .-> jaeger
   b1 -. trace .-> jaeger
