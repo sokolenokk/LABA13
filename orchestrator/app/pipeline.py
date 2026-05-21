@@ -23,6 +23,7 @@ from .config import Settings
 from .message import Envelope, new_envelope
 from .nats_client import NatsClient
 from .state import TaskRecord, TaskStore
+from .tracing import tracer
 
 log = logging.getLogger(__name__)
 
@@ -71,60 +72,74 @@ class Pipeline:
 
     async def _run_auction(self, search_env: Envelope, record: TaskRecord, chosen: dict[str, Any]) -> None:
         order_id = record.order_id
-        await self.auction.open(order_id)
+        with tracer().start_as_current_span(
+            "pipeline.auction",
+            attributes={
+                "order.id": order_id,
+                "task.id": search_env.task_id,
+                "auction.window_s": self.settings.auction_window,
+                "room.hotel": chosen.get("hotel", ""),
+                "room.id": chosen.get("room_id", ""),
+            },
+        ) as span:
+            await self.auction.open(order_id)
 
-        bid_payload: dict[str, Any] = {
-            "order_id": order_id,
-            "room": chosen,
-            "check_in": record.payload["check_in"],
-            "check_out": record.payload["check_out"],
-            "guests": record.payload["guests"],
-        }
-        bid_env = new_envelope(
-            "booking_bid",
-            bid_payload,
-            task_id=search_env.task_id,
-            trace_id=search_env.trace_id,
-            pipeline_step=search_env.metadata.pipeline_step + 1,
-        )
-        await self.nats.publish(subjects.BOOKING_BID, bid_env)
-        log.info("auction: open order=%s window=%.2fs", order_id, self.settings.auction_window)
+            bid_payload: dict[str, Any] = {
+                "order_id": order_id,
+                "room": chosen,
+                "check_in": record.payload["check_in"],
+                "check_out": record.payload["check_out"],
+                "guests": record.payload["guests"],
+            }
+            bid_env = new_envelope(
+                "booking_bid",
+                bid_payload,
+                task_id=search_env.task_id,
+                trace_id=search_env.trace_id,
+                pipeline_step=search_env.metadata.pipeline_step + 1,
+            )
+            await self.nats.publish(subjects.BOOKING_BID, bid_env)
+            log.info("auction: open order=%s window=%.2fs", order_id, self.settings.auction_window)
 
-        offers = await self.auction.wait(order_id, self.settings.auction_window)
-        winner = pick_winner(offers)
+            offers = await self.auction.wait(order_id, self.settings.auction_window)
+            winner = pick_winner(offers)
+            span.set_attribute("auction.offers_count", len(offers))
 
-        await self.store.update(
-            order_id,
-            offers=[{"agent_id": o.agent_id, "cost": o.cost} for o in offers],
-        )
+            await self.store.update(
+                order_id,
+                offers=[{"agent_id": o.agent_id, "cost": o.cost} for o in offers],
+            )
 
-        if winner is None:
-            await self.store.update(order_id, status="failed", reason="no_bidders")
-            log.info("auction: no bidders order=%s", order_id)
-            return
+            if winner is None:
+                await self.store.update(order_id, status="failed", reason="no_bidders")
+                span.set_attribute("auction.winner", "")
+                log.info("auction: no bidders order=%s", order_id)
+                return
 
-        await self.store.update(order_id, status="booking", winner=winner.agent_id, winner_cost=winner.cost)
-        log.info(
-            "auction: winner order=%s agent=%s cost=%.3f offers=%d",
-            order_id, winner.agent_id, winner.cost, len(offers),
-        )
+            await self.store.update(order_id, status="booking", winner=winner.agent_id, winner_cost=winner.cost)
+            span.set_attribute("auction.winner", winner.agent_id)
+            span.set_attribute("auction.winner_cost", winner.cost)
+            log.info(
+                "auction: winner order=%s agent=%s cost=%.3f offers=%d",
+                order_id, winner.agent_id, winner.cost, len(offers),
+            )
 
-        assign_payload: dict[str, Any] = {
-            "agent_id": winner.agent_id,
-            "order_id": order_id,
-            "room": chosen,
-            "check_in": record.payload["check_in"],
-            "check_out": record.payload["check_out"],
-            "guests": record.payload["guests"],
-        }
-        assign_env = new_envelope(
-            "booking_assign",
-            assign_payload,
-            task_id=search_env.task_id,
-            trace_id=search_env.trace_id,
-            pipeline_step=search_env.metadata.pipeline_step + 2,
-        )
-        await self.nats.publish(subjects.BOOKING_ASSIGN, assign_env)
+            assign_payload: dict[str, Any] = {
+                "agent_id": winner.agent_id,
+                "order_id": order_id,
+                "room": chosen,
+                "check_in": record.payload["check_in"],
+                "check_out": record.payload["check_out"],
+                "guests": record.payload["guests"],
+            }
+            assign_env = new_envelope(
+                "booking_assign",
+                assign_payload,
+                task_id=search_env.task_id,
+                trace_id=search_env.trace_id,
+                pipeline_step=search_env.metadata.pipeline_step + 2,
+            )
+            await self.nats.publish(subjects.BOOKING_ASSIGN, assign_env)
 
     async def _on_booking_offer(self, env: Envelope, _msg: Msg) -> None:
         offer = Offer.from_payload(env.payload)

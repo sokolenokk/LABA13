@@ -5,10 +5,15 @@ import (
 	"fmt"
 	"log"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/lab13/agents/internal/config"
 	"github.com/lab13/agents/internal/message"
 	"github.com/lab13/agents/internal/nats"
 	"github.com/lab13/agents/internal/state"
+	"github.com/lab13/agents/internal/tracing"
 )
 
 // AgentCtx — то, что роль получает при запуске. Через него она ходит в NATS/Redis
@@ -63,7 +68,9 @@ func names() []string {
 }
 
 // SubscribeAll вешает на bus все subjects из конфига и роутит входящие в Handler.
+// Каждое сообщение оборачивается в OpenTelemetry-span с атрибутами роли/subject/task_id.
 func SubscribeAll(actx AgentCtx, h Handler) error {
+	tracer := tracing.Tracer("lab13/agent/" + actx.Cfg.Role)
 	for _, subj := range actx.Cfg.Subscribes {
 		subj := subj
 		_, err := actx.Bus.Subscribe(subj, func(subject string, data []byte) error {
@@ -72,7 +79,24 @@ func SubscribeAll(actx AgentCtx, h Handler) error {
 				log.Printf("[%s] bad envelope on %s: %v", actx.AgentID, subject, err)
 				return nil
 			}
-			return h.Handle(context.Background(), subject, env)
+			ctx, span := tracer.Start(context.Background(), "handle "+subject,
+				trace.WithSpanKind(trace.SpanKindConsumer),
+				trace.WithAttributes(
+					attribute.String("messaging.system", "nats"),
+					attribute.String("messaging.destination", subject),
+					attribute.String("agent.id", actx.AgentID),
+					attribute.String("agent.role", actx.Cfg.Role),
+					attribute.String("task.id", env.TaskID),
+					attribute.String("envelope.trace_id", env.TraceID),
+				),
+			)
+			defer span.End()
+			if err := h.Handle(ctx, subject, env); err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				return err
+			}
+			return nil
 		})
 		if err != nil {
 			return fmt.Errorf("subscribe %s: %w", subj, err)

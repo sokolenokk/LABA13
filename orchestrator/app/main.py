@@ -14,6 +14,7 @@ from .orchestrator import Orchestrator
 from .pipeline import Pipeline
 from .redis_state import RedisTaskMirror
 from .state import TaskStore
+from .tracing import init_tracing
 
 
 def _setup_logging() -> None:
@@ -27,6 +28,13 @@ def _setup_logging() -> None:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _setup_logging()
     log = logging.getLogger("orchestrator.lifespan")
+
+    otel_shutdown = init_tracing(settings.service_name)
+    try:
+        from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+        FastAPIInstrumentor.instrument_app(app)
+    except Exception:  # noqa: BLE001
+        log.exception("FastAPI instrumentation failed (продолжаем без неё)")
 
     nats = NatsClient(settings.nats_url)
     await nats.connect()
@@ -61,6 +69,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await nats.close()
         if mirror is not None:
             await mirror.close()
+        try:
+            otel_shutdown()
+        except Exception:  # noqa: BLE001
+            log.exception("otel shutdown error")
         log.info("orchestrator stopped")
 
 
